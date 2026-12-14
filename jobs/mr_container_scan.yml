@@ -1,0 +1,57 @@
+.mr_container_scan:
+  stage: validate
+  tags: [shell]
+  allow_failure: true
+  rules:
+    - !reference [.never_on_github_sync, rules]
+    - if: >-
+        $CI_PIPELINE_SOURCE == "merge_request_event"
+        && $CI_MERGE_REQUEST_TARGET_BRANCH_NAME == $CI_DEFAULT_BRANCH
+        && $CI_MERGE_REQUEST_SOURCE_PROJECT_ID == $CI_PROJECT_ID
+        && $CI_MERGE_REQUEST_TARGET_PROJECT_ID == $CI_PROJECT_ID
+      exists: [Dockerfile]
+  variables:
+    TRIVY_IMAGE: ghcr.io/aquasecurity/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb
+  script:
+    - |
+      set -eu
+      scan_dir=$(mktemp -d)
+      image="ci-scan-${CI_PROJECT_ID}:${CI_JOB_ID}"
+      cleanup() {
+        docker image rm "$image" >/dev/null 2>&1 || true
+        rm -rf -- "$scan_dir"
+      }
+      trap cleanup EXIT
+
+      docker build --tag "$image" .
+      platform=$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")
+      printf 'Scanning %s at %s (%s)\n' "$CI_PROJECT_NAME" "$CI_COMMIT_SHA" "$platform"
+      docker image save --output "$scan_dir/image.tar" "$image"
+
+      trivy() {
+        docker run --rm --mount "type=bind,source=$scan_dir,target=/scan,readonly" "$TRIVY_IMAGE" "$@"
+      }
+      trivy image --scanners vuln --exit-code 0 --no-progress --format json --input /scan/image.tar > "$scan_dir/trivy.json"
+
+      report_dir=.ci-reports/container
+      mkdir -p "$report_dir"
+      cp "$scan_dir/trivy.json" "$report_dir/trivy.json"
+      printf '%s %s (%s)\n' "$CI_PROJECT_NAME" "$CI_COMMIT_SHA" "$platform" > "$report_dir/image.txt"
+      trivy convert --format template --template @/contrib/html.tpl /scan/trivy.json > "$scan_dir/trivy.html"
+      mv "$scan_dir/trivy.html" "$report_dir/trivy.html"
+      # shellcheck disable=SC2016 # Trivy expands the template variables.
+      trivy convert --format template --template '
+        {{- $counts := dict -}}
+        {{- range . -}}
+          {{- range .Vulnerabilities -}}
+            {{- $_ := set $counts .Severity (add1 (get $counts .Severity)) -}}
+          {{- end -}}
+        {{- end -}}
+        {{- range list "CRITICAL" "HIGH" "MEDIUM" "LOW" "UNKNOWN" -}}
+          {{ println . "=" (default 0 (get $counts .)) }}
+        {{- end -}}' /scan/trivy.json
+  artifacts:
+    when: always
+    expire_in: 14 days
+    expose_as: Container vulnerabilities
+    paths: [.ci-reports/container/]

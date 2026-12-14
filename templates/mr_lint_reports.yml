@@ -1,0 +1,7 @@
+# Include after app.yml or lint_all.yml to expose existing lint output on MRs.
+include:
+  - local: templates/mr/lint_reports.yml
+    rules:
+      - if: >-
+          $CI_PIPELINE_SOURCE == "merge_request_event"
+          && $CI_MERGE_REQUEST_TARGET_BRANCH_NAME == $CI_DEFAULT_BRANCH

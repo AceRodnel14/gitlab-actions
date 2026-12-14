@@ -5,7 +5,8 @@ this repo (`jobs/` = hidden building blocks, `templates/` = what repos include).
 
 ## Usage
 
-Containerized app repos include only `templates/app.yml` (it declares its own stages):
+For the base pipeline in a containerized app repo, include `templates/app.yml`.
+It declares its own stages:
 
 ```yaml
 include:
@@ -101,6 +102,36 @@ Per-repo variables: `LINT_ON_BRANCHES=true` (also lint branch pushes),
 `mkdir -p web/dist && touch web/dist/.keep` for embedded frontends),
 `HADOLINT_THRESHOLD=warning`, `KUBECONFORM_IGNORE=<regex>`.
 To turn a job off in one repo: redefine it with `rules: [{when: never}]`.
+
+## Merge request reports
+
+Add the optional report templates after `app.yml` or `lint_all.yml` in the
+consumer project's CI configuration:
+
+```yaml
+  - project: '$CI_PROJECT_NAMESPACE/gitlab-actions'
+    file:
+      - 'templates/mr_lint_reports.yml'
+      - 'templates/mr_container_scan.yml'
+```
+
+Both templates report on merge request pipelines targeting the project’s
+default branch. This includes new commits pushed to an open MR’s source branch.
+GitLab Free displays the links under **View exposed artifact** after the jobs
+upload their files.
+
+`mr_lint_reports.yml` links the existing Python, Go, Node, Dockerfile, shell,
+YAML, and OpenTofu job output from the MR. Matching jobs upload their output on
+success or failure and print it in the job log at the end. The Node output also
+includes its typecheck, test, and build steps.
+
+For lint-only projects, select `mr_lint_reports.yml`. Use
+`mr_container_scan.yml` for projects that build a runtime image from a root
+`Dockerfile`. It runs on the `shell` runner for same-project MRs and labels the
+scanned architecture. Trivy prints severity counts and uploads HTML and JSON
+reports. Findings exit successfully and build or scan errors show as advisory
+job failures. Both templates retain artifacts for 14 days, subject to GitLab's
+latest-artifact retention setting.
 
 ## CI variables (set in GitLab, never in a repo)
 

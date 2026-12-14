@@ -1,0 +1,44 @@
+include:
+  - local: jobs/mr_lint_report.yml
+
+lint_python:
+  extends: [.lint_python, .mr_lint_report]
+  artifacts:
+    expose_as: Python lint
+    paths: [.ci-reports/lint_python.txt]
+
+lint_go:
+  extends: [.lint_go, .mr_lint_report]
+  artifacts:
+    expose_as: Go lint
+    paths: [.ci-reports/lint_go.txt]
+
+lint_node:
+  extends: [.lint_node, .mr_lint_report]
+  artifacts:
+    expose_as: Node checks
+    paths: [.ci-reports/lint_node.txt]
+
+lint_dockerfile:
+  extends: [.lint_dockerfile, .mr_lint_report]
+  artifacts:
+    expose_as: Dockerfile lint
+    paths: [.ci-reports/lint_dockerfile.txt]
+
+lint_shell:
+  extends: [.lint_shell, .mr_lint_report]
+  artifacts:
+    expose_as: Shell lint
+    paths: [.ci-reports/lint_shell.txt]
+
+lint_yaml:
+  extends: [.lint_yaml, .mr_lint_report]
+  artifacts:
+    expose_as: YAML lint
+    paths: [.ci-reports/lint_yaml.txt]
+
+lint_opentofu:
+  extends: [.lint_opentofu, .mr_lint_report]
+  artifacts:
+    expose_as: OpenTofu lint
+    paths: [.ci-reports/lint_opentofu.txt]

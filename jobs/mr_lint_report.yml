@@ -1,0 +1,13 @@
+.mr_lint_report:
+  before_script:
+    - mkdir -p .ci-reports
+    - exec > ".ci-reports/${CI_JOB_NAME}.txt" 2>&1
+  after_script:
+    - |
+      report=".ci-reports/${CI_JOB_NAME}.txt"
+      if [ -f "$report" ]; then
+        cat "$report"
+      fi
+  artifacts:
+    when: always
+    expire_in: 14 days

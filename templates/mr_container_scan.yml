@@ -1,0 +1,7 @@
+# Opt in for projects that build a runtime image from a root Dockerfile.
+include:
+  - local: jobs/conditions.merge_request.yml
+  - local: jobs/mr_container_scan.yml
+
+scan_container:
+  extends: .mr_container_scan
