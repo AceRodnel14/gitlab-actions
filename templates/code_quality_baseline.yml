@@ -1,0 +1,23 @@
+# Standalone pipeline selected when manually running a default-branch lint baseline.
+include:
+  - local: jobs/conditions.merge_request.yml
+  - local: jobs/lint.yml
+  - local: jobs/code_quality.yml
+
+workflow:
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "web" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+
+stages: [validate]
+
+lint_go:
+  extends: .code_quality_go
+  rules:
+    - exists: ['go.mod']
+
+lint_node:
+  extends: .code_quality_node
+  variables:
+    CODE_QUALITY_BASELINE: "true"
+  rules:
+    - exists: ['$CODE_QUALITY_ESLINT_DIR/package.json']

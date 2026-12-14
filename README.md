@@ -133,6 +133,21 @@ reports. Findings exit successfully and build or scan errors show as advisory
 job failures. Both templates retain artifacts for 14 days, subject to GitLab's
 latest-artifact retention setting.
 
+### Native Code Quality for Go and ESLint
+
+Include `mr_code_quality.yml` after `app.yml` for lint artifacts and native Code
+Quality on merge requests targeting the default branch. Set
+`CODE_QUALITY_ESLINT_DIR` to the directory whose `lint` script runs ESLint and add
+`eslint-formatter-gitlab` to that package’s development dependencies. The Go and
+Node jobs publish Code Quality JSON alongside their lint output. Go and ESLint
+findings are advisory.
+
+For the comparison baseline, select `code_quality_baseline` as the `pipeline`
+input when using **Build > Pipelines > New pipeline** on the default branch, as
+configured in Reindex. This runs Go lint and the selected package’s ESLint check
+in a separate pipeline. Run a fresh baseline when GitLab needs a report for a new
+target commit or the previous report has expired.
+
 ## CI variables (set in GitLab, never in a repo)
 
 `GITHUB_USERNAME`, `GITHUB_EMAIL`, `GITHUB_TOKEN`, `GITHUB_SPACE`, `DOCKERHUB_USER`,

@@ -1,0 +1,63 @@
+.code_quality_go:
+  extends: .lint_go
+  script:
+    - mkdir -p .ci-reports
+    - eval "${GO_PREPARE:-true}"
+    - >-
+      golangci-lint run --issues-exit-code 0 --output.text.path stdout
+      --output.code-climate.path .ci-reports/go-code-quality.json ./...
+    - test -s .ci-reports/go-code-quality.json
+  artifacts:
+    expire_in: 14 days
+    reports:
+      codequality: .ci-reports/go-code-quality.json
+
+.code_quality_node:
+  extends: .lint_node
+  script:
+    - |
+      eslint_dir=$(cd "${CODE_QUALITY_ESLINT_DIR:?Set the directory for ESLint code quality reports}" && pwd)
+      report="$CI_PROJECT_DIR/.ci-reports/eslint-code-quality.json"
+      mkdir -p .ci-reports
+
+      run_node_checks() {
+        dir=$1
+        echo "===== $dir ====="
+        if [ -f "$dir/package-lock.json" ]; then
+          npm ci --prefix "$dir"
+        else
+          npm install --prefix "$dir"
+        fi
+
+        if [ "$(cd "$dir" && pwd)" = "$eslint_dir" ]; then
+          lint_status=0
+          ESLINT_CODE_QUALITY_REPORT="$report" \
+            npm run --prefix "$dir" lint -- --format gitlab || lint_status=$?
+          # ESLint exits 1 for findings and 2 for configuration or execution errors.
+          if [ "$lint_status" -gt 1 ] || [ ! -s "$report" ]; then
+            echo "ESLint failed to produce a Code Quality report (exit $lint_status)." >&2
+            return 1
+          fi
+        else
+          npm run --if-present --prefix "$dir" lint
+        fi
+
+        if [ "${CODE_QUALITY_BASELINE:-false}" != "true" ]; then
+          for script in typecheck test build; do
+            npm run --if-present --prefix "$dir" "$script"
+          done
+        fi
+      }
+
+      if [ "${CODE_QUALITY_BASELINE:-false}" = "true" ]; then
+        run_node_checks "${CODE_QUALITY_ESLINT_DIR}"
+      else
+        find . -name package.json -not -path '*/node_modules/*' | while IFS= read -r pkg; do
+          run_node_checks "$(dirname "$pkg")"
+        done
+      fi
+      test -s "$report"
+  artifacts:
+    expire_in: 14 days
+    reports:
+      codequality: .ci-reports/eslint-code-quality.json

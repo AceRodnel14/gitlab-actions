@@ -1,0 +1,9 @@
+include:
+  - local: templates/mr/lint_reports.yml
+  - local: jobs/code_quality.yml
+
+lint_go:
+  extends: [.code_quality_go, .mr_lint_report]
+
+lint_node:
+  extends: [.code_quality_node, .mr_lint_report]
