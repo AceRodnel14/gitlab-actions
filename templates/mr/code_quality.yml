@@ -4,6 +4,16 @@ include:
 
 lint_go:
   extends: [.code_quality_go, .mr_lint_report]
+  artifacts:
+    paths:
+      - .ci-reports/lint_go.txt
+      - .ci-reports/go-code-quality.json
+      - .ci-reports/go-code-quality.job-id
 
 lint_node:
   extends: [.code_quality_node, .mr_lint_report]
+  artifacts:
+    paths:
+      - .ci-reports/lint_node.txt
+      - .ci-reports/eslint-code-quality.json
+      - .ci-reports/eslint-code-quality.job-id

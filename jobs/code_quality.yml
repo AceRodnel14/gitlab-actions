@@ -7,6 +7,7 @@
       golangci-lint run --issues-exit-code 0 --output.text.path stdout
       --output.code-climate.path .ci-reports/go-code-quality.json ./...
     - test -s .ci-reports/go-code-quality.json
+    - printf '%s\n' "$CI_JOB_ID" > .ci-reports/go-code-quality.job-id
   artifacts:
     expire_in: 14 days
     reports:
@@ -38,6 +39,7 @@
             echo "ESLint failed to produce a Code Quality report (exit $lint_status)." >&2
             return 1
           fi
+          printf '%s\n' "$CI_JOB_ID" > "${report%.json}.job-id"
         else
           npm run --if-present --prefix "$dir" lint
         fi

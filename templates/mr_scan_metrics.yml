@@ -1,0 +1,7 @@
+# Opt in after including the desired merge request report templates.
+include:
+  - local: jobs/conditions.merge_request.yml
+  - local: jobs/mr_scan_metrics.yml
+
+publish_scan_metrics:
+  extends: .mr_scan_metrics
