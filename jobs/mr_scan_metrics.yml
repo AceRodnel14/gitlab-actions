@@ -29,7 +29,11 @@
       set +x
       set -eu
 
-      reports=$(python3 - <<'PY'
+      umask 077
+      upload_dir=$(mktemp -d)
+      trap 'rm -rf -- "$upload_dir"' EXIT
+
+      python3 - > "$upload_dir/reports.json" <<'PY'
       import json
       import logging
       import re
@@ -42,6 +46,41 @@
           if not isinstance(value, list):
               raise TypeError
           return value
+
+
+      def report_text(value: object) -> str | None:
+          if isinstance(value, str):
+              return value.replace("\x00", "") or None
+          return None
+
+
+      def lint_finding(finding: dict) -> dict:
+          location = finding.get("location") or {}
+          line = (location.get("lines") or {}).get("begin")
+          if line is None:
+              position = (location.get("positions") or {}).get("begin") or {}
+              line = position.get("line")
+          return {
+              "severity": finding["severity"],
+              "finding_id": report_text(finding.get("check_name")),
+              "message": report_text(finding.get("description")),
+              "file_path": report_text(location.get("path")),
+              "line_number": line if type(line) is int and 0 < line <= 2147483647 else None,
+              "fingerprint": report_text(finding.get("fingerprint")),
+          }
+
+
+      def vulnerability_finding(finding: dict, target: object) -> dict:
+          severity = finding["Severity"].lower()
+          return {
+              "severity": severity if severity in trivy_severities else "unknown",
+              "finding_id": report_text(finding.get("VulnerabilityID")),
+              "message": report_text(finding.get("Title") or finding.get("Description")),
+              "scan_target": report_text(target),
+              "package_name": report_text(finding.get("PkgName")),
+              "installed_version": report_text(finding.get("InstalledVersion")),
+              "fixed_version": report_text(finding.get("FixedVersion")),
+          }
 
 
       lint_severities = ("info", "minor", "major", "critical", "blocker")
@@ -77,21 +116,23 @@
                       raise ValueError
                   platform = match[1]
                   counts = dict.fromkeys(trivy_severities, 0)
-                  for result in trivy_entries(data.get("Results")):
-                      for finding in trivy_entries(result.get("Vulnerabilities")):
-                          severity = finding["Severity"].lower()
-                          counts[severity if severity in counts else "unknown"] += 1
+                  findings = [
+                      vulnerability_finding(finding, result.get("Target"))
+                      for result in trivy_entries(data.get("Results"))
+                      for finding in trivy_entries(result.get("Vulnerabilities"))
+                  ]
               else:
                   if not isinstance(data, list):
                       raise ValueError
                   counts = dict.fromkeys(lint_severities, 0)
-                  for finding in data:
-                      counts[finding["severity"]] += 1
+                  findings = [lint_finding(finding) for finding in data]
+              for finding in findings:
+                  counts[finding["severity"]] += 1
           except (AttributeError, KeyError, OSError, TypeError, ValueError):
               logger.warning(
                   "Could not parse the %s report. Recording a failed result.", tool
               )
-              status, counts = "failed", None
+              status, counts, findings = "failed", None, []
 
           reports.append(
               {
@@ -100,12 +141,12 @@
                   "platform": platform,
                   "status": status,
                   "severity_counts": counts,
+                  "findings": findings,
               }
           )
       print(json.dumps(reports))
       PY
-      )
-      if [ "$reports" = '[]' ]; then
+      if grep -qxF '[]' "$upload_dir/reports.json"; then
         echo 'No scan results to publish.'
         exit 0
       fi
@@ -117,40 +158,55 @@
       export PGSSLMODE=prefer PGREQUIREAUTH=scram-sha-256
       export PGOPTIONS='-c statement_timeout=15000'
 
-      umask 077
-      upload_dir=$(mktemp -d)
-      trap 'rm -rf -- "$upload_dir"' EXIT
       escaped_password=$(printf '%s' "$DB_PASS" | sed 's/[:\\]/\\&/g')
       printf '*:*:ci_metrics:ci_metrics_ingest:%s\n' "$escaped_password" > "$upload_dir/pgpass"
       unset DB_PASS escaped_password PGPASSWORD
 
       if ! docker run --rm --network host -i \
-        --mount "type=bind,source=$upload_dir/pgpass,target=/run/ci-metrics.pgpass,readonly" \
-        --env PGPASSFILE=/run/ci-metrics.pgpass \
+        --mount "type=bind,source=$upload_dir,target=/run/ci-metrics,readonly" \
+        --env PGPASSFILE=/run/ci-metrics/pgpass \
         --env PGHOST --env PGPORT --env PGDATABASE --env PGUSER \
         --env PGCONNECT_TIMEOUT --env PGSSLMODE --env PGREQUIREAUTH --env PGOPTIONS \
         "$CI_METRICS_PSQL_IMAGE" psql -X -w -qAt --set=ON_ERROR_STOP=1 \
         --set=project_id="$CI_PROJECT_ID" --set=project_path="$CI_PROJECT_PATH" \
         --set=mr_iid="$CI_MERGE_REQUEST_IID" --set=pipeline_id="$CI_PIPELINE_ID" \
         --set=pipeline_created_at="$CI_PIPELINE_CREATED_AT" --set=commit_sha="$CI_COMMIT_SHA" \
-        --set=reports="$reports" 2>"$upload_dir/errors" <<'SQL'
-      SELECT format('Stored %s of %s report results within the pipeline retention window.',
-                    count(*) FILTER (WHERE retained), count(*))
+        2>"$upload_dir/errors" <<'SQL'
+      \set reports `cat /run/ci-metrics/reports.json`
+      SELECT to_regprocedure(
+          'ci_metrics.record_scan_with_findings(bigint,text,bigint,bigint,timestamptz,bigint,text,text,text,timestamptz,text,jsonb,jsonb)'
+      ) IS NOT NULL AS supports_findings
+      \gset
+      \if :supports_findings
+        \set record_scan ci_metrics.record_scan_with_findings
+        \set findings_argument ', report.findings'
+      \else
+        \echo Install the CI metrics findings migration to publish details. Publishing severity totals.
+        \set record_scan ci_metrics.record_scan
+        \set findings_argument ''
+      \endif
+      SELECT format(
+          'Stored %s of %s report results within the pipeline retention window.%s',
+          count(*) FILTER (WHERE retained), count(*),
+          CASE WHEN :'supports_findings'::boolean THEN
+              format(' Processed %s findings.', coalesce(sum(finding_count), 0))
+          ELSE '' END
+      )
       FROM (
-          SELECT ci_metrics.record_scan(
+          SELECT :record_scan(
               :'project_id'::bigint, :'project_path', :'mr_iid'::bigint,
               :'pipeline_id'::bigint, :'pipeline_created_at'::timestamptz, report.job_id,
               :'commit_sha', report.tool, report.platform, statement_timestamp(),
-              report.status, report.severity_counts
-          ) AS retained
+              report.status, report.severity_counts :findings_argument
+          ) AS retained, jsonb_array_length(report.findings) AS finding_count
           FROM jsonb_to_recordset(:'reports'::jsonb) AS report(
-              job_id bigint, tool text, platform text, status text, severity_counts jsonb
+              job_id bigint, tool text, platform text, status text, severity_counts jsonb, findings jsonb
           )
       ) AS uploaded;
       SQL
       then
         if grep -Eq 'permission denied|function .* does not exist' "$upload_dir/errors"; then
-          echo 'Verify that ci_metrics_ingest can execute ci_metrics.record_scan.' >&2
+          echo 'Verify that ci_metrics_ingest can execute the scan metrics ingestion function.' >&2
         else
           echo 'Failed to publish scan metrics. Check the PostgreSQL client image, connection, and credentials.' >&2
         fi
