@@ -8,7 +8,7 @@
         $CI_PIPELINE_SOURCE == "merge_request_event"
         && $CI_MERGE_REQUEST_TARGET_BRANCH_NAME == $CI_DEFAULT_BRANCH
         && $CI_MERGE_REQUEST_SOURCE_PROJECT_ID == $CI_PROJECT_ID
-        && $CI_MERGE_REQUEST_TARGET_PROJECT_ID == $CI_PROJECT_ID
+        && $CI_MERGE_REQUEST_PROJECT_ID == $CI_PROJECT_ID
       exists: [Dockerfile]
   variables:
     TRIVY_IMAGE: ghcr.io/aquasecurity/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb
