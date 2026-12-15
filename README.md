@@ -36,8 +36,8 @@ stages:      # declare every stage of every included template
 
 | Template | Stages | What it does |
 | :- | :- | :- |
-| `app.yml` | validate, test, build, sync, cleanup | **Default for app repos.** Branches/MRs: lint + tests. Default branch and release tags: Dockerfile/compose checks, test build + smoke run, Docker Hub image + description, GitHub sync |
-| `lint_all.yml` | validate | Lint + tests for app repos (below); MRs and default branch |
+| `app.yml` | validate, test, build, sync, cleanup | **Default for app repos.** Branches/MRs: lint + tests (MRs targeting `main` also bundle lint/Code Quality reports, Trivy container scan, and scan metrics publishing). Default branch and release tags: Dockerfile/compose checks, test build + smoke run, Docker Hub image + description, GitHub sync |
+| `lint_all.yml` | validate | Lint + tests for non-app repos (below); MRs targeting `main` also bundle lint reports and scan metrics publishing |
 | `lint_infra.yml` | validate | YAML, Kubernetes, shell, OpenTofu lint; secret scan only with a repo `.gitleaks.toml` |
 | `build_container_images_dockerhub.yml` | validate, build | **Default.** Check Dockerfile/compose, multi-arch image to Docker Hub, then the description from `dockerdesc.md` |
 | `build_container_images_all.yml` | validate, build | Same, to GitLab registry, Docker Hub and GHCR (kept for future use) |
@@ -105,13 +105,15 @@ To turn a job off in one repo: redefine it with `rules: [{when: never}]`.
 
 ## Merge request reports
 
-Add the optional report templates after `app.yml` or `lint_all.yml` in the
-consumer project's CI configuration:
+`templates/app.yml` bundles `mr_code_quality.yml`, `mr_container_scan.yml`, and
+`mr_scan_metrics.yml` automatically for merge requests targeting the default branch.
+`templates/lint_all.yml` bundles `mr_lint_reports.yml` and `mr_scan_metrics.yml`
+automatically. Repos that combine `lint_all.yml` with a standalone container build
+template can add `templates/mr_container_scan.yml` to also enable Trivy scans:
 
 ```yaml
   - project: '$CI_PROJECT_NAMESPACE/gitlab-actions'
     file:
-      - 'templates/mr_lint_reports.yml'
       - 'templates/mr_container_scan.yml'
 ```
 

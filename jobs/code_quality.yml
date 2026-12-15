@@ -17,7 +17,13 @@
   extends: .lint_node
   script:
     - |
-      eslint_dir=$(cd "${CODE_QUALITY_ESLINT_DIR:?Set the directory for ESLint code quality reports}" && pwd)
+      eslint_dir=""
+      if [ -n "${CODE_QUALITY_ESLINT_DIR:-}" ]; then
+        eslint_dir=$(cd "$CODE_QUALITY_ESLINT_DIR" && pwd)
+      elif [ "${CODE_QUALITY_BASELINE:-false}" = "true" ]; then
+        echo "Set CODE_QUALITY_ESLINT_DIR for ESLint code quality baseline reports." >&2
+        exit 1
+      fi
       report="$CI_PROJECT_DIR/.ci-reports/eslint-code-quality.json"
       mkdir -p .ci-reports
 
@@ -30,7 +36,7 @@
           npm install --prefix "$dir"
         fi
 
-        if [ "$(cd "$dir" && pwd)" = "$eslint_dir" ]; then
+        if [ -n "$eslint_dir" ] && [ "$(cd "$dir" && pwd)" = "$eslint_dir" ]; then
           lint_status=0
           ESLINT_CODE_QUALITY_REPORT="$report" \
             npm run --prefix "$dir" lint -- --format gitlab || lint_status=$?
@@ -58,7 +64,9 @@
           run_node_checks "$(dirname "$pkg")"
         done
       fi
-      test -s "$report"
+      if [ -n "$eslint_dir" ]; then
+        test -s "$report"
+      fi
   artifacts:
     expire_in: 14 days
     reports:
