@@ -38,7 +38,7 @@ stages:      # declare every stage of every included template
 | :- | :- | :- |
 | `app.yml` | validate, test, build, sync, cleanup | **Default for app repos.** Branches/MRs: lint + tests (MRs targeting `main` also bundle lint/Code Quality reports, Trivy container scan, and scan metrics publishing). Default branch and release tags: Dockerfile/compose checks, test build + smoke run, Docker Hub image + description, GitHub sync |
 | `lint_all.yml` | validate | Lint + tests for non-app repos (below); MRs targeting `main` also bundle lint reports and scan metrics publishing |
-| `lint_infra.yml` | validate | YAML, Kubernetes, shell, OpenTofu lint; secret scan only with a repo `.gitleaks.toml` |
+| `lint_infra.yml` | validate | YAML, Kubernetes, shell, OpenTofu lint, and MR metrics publishing. Secret scan requires a repo `.gitleaks.toml`. |
 | `build_container_images_dockerhub.yml` | validate, build | **Default.** Check Dockerfile/compose, multi-arch image to Docker Hub, then the description from `dockerdesc.md` |
 | `build_container_images_all.yml` | validate, build | Same, to GitLab registry, Docker Hub and GHCR (kept for future use) |
 | `build_container_images_no_gitlab.yml` | validate, build | Docker Hub + GHCR (kept for future use) |
@@ -149,6 +149,24 @@ input when using **Build > Pipelines > New pipeline** on the default branch, as
 configured in Reindex. This runs Go lint and the selected package’s ESLint check
 in a separate pipeline. Run a fresh baseline when GitLab needs a report for a new
 target commit or the previous report has expired.
+
+### PostgreSQL metrics
+
+The shared publisher runs on same-project merge requests targeting the default
+branch when `DB_HOST` and `DB_PASS` are set. It also accepts `DB_PORT`, which
+defaults to 5432. `app.yml`, `lint_all.yml`, and `lint_infra.yml` select the
+reports their jobs support. The shell runner needs access to PostgreSQL.
+
+Ruff, Hadolint, ShellCheck, yamllint, kubeconform, OpenTofu, and PlatformIO
+provide finding totals and details when their jobs run. Gitleaks publishes
+only a match count. Claude plugin validation publishes the job outcome.
+Go lint, ESLint, and Trivy continue to publish their existing reports. A
+completed report may have findings even when the lint job fails its threshold.
+A scanner or build failure is recorded separately.
+
+The existing dashboard shows the added tools in **Recent report results** and
+shows detailed reports in **Findings** when the database has the findings
+migration. The **Lint findings** bar chart in Guides selects Go and ESLint.
 
 ## CI variables (set in GitLab, never in a repo)
 

@@ -4,4 +4,9 @@
 include:
   - local: templates/base/lint_all.yml
   - local: templates/mr_lint_reports.yml
+  - local: templates/mr/lint_all_metrics.yml
+    rules:
+      - if: >-
+          $CI_PIPELINE_SOURCE == "merge_request_event"
+          && $CI_MERGE_REQUEST_TARGET_BRANCH_NAME == $CI_DEFAULT_BRANCH
   - local: templates/mr_scan_metrics.yml

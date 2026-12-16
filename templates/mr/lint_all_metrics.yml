@@ -1,0 +1,8 @@
+include:
+  - local: jobs/mr_lint_metrics.yml
+
+lint_platformio:
+  extends: [.lint_platformio, .mr_lint_metrics_setup, .mr_metrics_platformio]
+
+lint_claude_plugin:
+  extends: [.lint_claude_plugin, .mr_lint_metrics_setup, .mr_metrics_claude_plugin]

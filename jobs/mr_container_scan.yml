@@ -23,9 +23,15 @@
       }
       trap cleanup EXIT
 
+      report_dir=.ci-reports/container
+      mkdir -p "$report_dir"
+      printf '%s\n' "$CI_JOB_ID" > "$report_dir/trivy.job-id"
+      platform="${DOCKER_DEFAULT_PLATFORM:-$(docker version --format '{{.Server.Os}}/{{.Server.Arch}}' 2>/dev/null || true)}"
+      printf '%s %s (%s)\n' "$CI_PROJECT_NAME" "$CI_COMMIT_SHA" "$platform" > "$report_dir/image.txt"
       docker build --tag "$image" .
       platform=$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")
       printf 'Scanning %s at %s (%s)\n' "$CI_PROJECT_NAME" "$CI_COMMIT_SHA" "$platform"
+      printf '%s %s (%s)\n' "$CI_PROJECT_NAME" "$CI_COMMIT_SHA" "$platform" > "$report_dir/image.txt"
       docker image save --output "$scan_dir/image.tar" "$image"
 
       trivy() {
@@ -33,11 +39,7 @@
       }
       trivy image --scanners vuln --exit-code 0 --no-progress --format json --input /scan/image.tar > "$scan_dir/trivy.json"
 
-      report_dir=.ci-reports/container
-      mkdir -p "$report_dir"
       cp "$scan_dir/trivy.json" "$report_dir/trivy.json"
-      printf '%s\n' "$CI_JOB_ID" > "$report_dir/trivy.job-id"
-      printf '%s %s (%s)\n' "$CI_PROJECT_NAME" "$CI_COMMIT_SHA" "$platform" > "$report_dir/image.txt"
       trivy convert --format template --template @/contrib/html.tpl /scan/trivy.json > "$scan_dir/trivy.html"
       mv "$scan_dir/trivy.html" "$report_dir/trivy.html"
       # shellcheck disable=SC2016 # Trivy expands the template variables.

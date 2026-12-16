@@ -13,12 +13,40 @@
         && $CI_MERGE_REQUEST_TARGET_BRANCH_NAME == $CI_DEFAULT_BRANCH
         && $CI_MERGE_REQUEST_SOURCE_PROJECT_ID == $CI_PROJECT_ID
         && $CI_MERGE_REQUEST_PROJECT_ID == $CI_PROJECT_ID
+        && $DB_HOST && $DB_PASS
       when: always
   needs:
     - job: lint_go
       artifacts: true
       optional: true
     - job: lint_node
+      artifacts: true
+      optional: true
+    - job: lint_python
+      artifacts: true
+      optional: true
+    - job: lint_dockerfile
+      artifacts: true
+      optional: true
+    - job: lint_shell
+      artifacts: true
+      optional: true
+    - job: lint_yaml
+      artifacts: true
+      optional: true
+    - job: lint_kubernetes
+      artifacts: true
+      optional: true
+    - job: lint_opentofu
+      artifacts: true
+      optional: true
+    - job: lint_platformio
+      artifacts: true
+      optional: true
+    - job: lint_secrets
+      artifacts: true
+      optional: true
+    - job: lint_claude_plugin
       artifacts: true
       optional: true
     - job: scan_container
@@ -37,10 +65,11 @@
       import json
       import logging
       import re
+      from collections import Counter
       from pathlib import Path
 
 
-      def trivy_entries(value: object) -> list:
+      def optional_items(value: object) -> list:
           if value is None:
               return []
           if not isinstance(value, list):
@@ -83,22 +112,196 @@
           }
 
 
+      def diagnostic(severity, rule, path=None, line=None, message=None):
+          return {
+              "severity": severity,
+              "finding_id": report_text(rule),
+              "file_path": report_text(path),
+              "line_number": line if type(line) is int and 0 < line <= 2147483647 else None,
+              "message": report_text(message),
+          }
+
+
+      def read_json(path):
+          return json.loads(path.read_text(encoding="utf-8"))
+
+
+      def report_items(value):
+          if not isinstance(value, list):
+              raise TypeError("Expected a list of diagnostics")
+          return value
+
+
+      def lint_level(level):
+          return {"error": "major", "warning": "minor", "info": "info",
+                  "style": "info", "high": "major", "medium": "minor",
+                  "low": "info", "note": "info"}.get(level, "unknown")
+
+
+      def normalized_findings(job, directory):
+          if job == "lint_python":
+              findings = [
+                  diagnostic("major", item["code"], item["filename"],
+                             item["location"]["row"], item["message"])
+                  for item in report_items(read_json(directory / "check.json"))
+              ]
+              fmt = directory / "format.json"
+              if fmt.is_file():
+                  findings.extend(
+                      diagnostic("minor", item["code"], item["filename"],
+                                 item["location"]["row"], item["message"])
+                      for item in report_items(read_json(fmt))
+                  )
+              return findings
+
+          if job == "lint_yaml":
+              findings = []
+              for line in (directory / "report.txt").read_text(encoding="utf-8").splitlines():
+                  match = re.fullmatch(r"(.*):(\d+):(\d+): \[(error|warning)\] (.*) \(([^()]*)\)", line)
+                  if match is None:
+                      raise ValueError("Invalid yamllint diagnostic")
+                  path, row, _, level, message, rule = match.groups()
+                  findings.append(diagnostic(lint_level(level), rule, path, int(row), message))
+              return findings
+
+          if job == "lint_opentofu":
+              findings = [diagnostic("minor", "tofu-fmt", path)
+                          for path in (directory / "format.txt").read_text(encoding="utf-8").splitlines()
+                          if path]
+              for report in sorted(directory.glob("validate.*.json")):
+                  index = report.stem.split(".")[-1]
+                  module = Path((directory / f"module.{index}.txt").read_text().strip())
+                  for item in report_items(read_json(report)["diagnostics"]):
+                      location = item.get("range") or {}
+                      filename = location.get("filename")
+                      findings.append(diagnostic(lint_level(item["severity"]), "tofu-validate",
+                                                 str(module / filename) if filename else None,
+                                                 (location.get("start") or {}).get("line")))
+              return findings
+
+          reports = sorted(directory.glob("report.*.json"))
+          if not reports:
+              if job == "lint_kubernetes" and (directory / "complete").exists():
+                  return []
+              raise ValueError("Missing report")
+          findings = []
+          for report in reports:
+              data = read_json(report)
+              if job == "lint_dockerfile":
+                  findings.extend(diagnostic(lint_level(item["level"]), item["code"],
+                                             item["file"], item["line"], item["message"])
+                                  for item in report_items(data))
+              elif job == "lint_shell":
+                  findings.extend(diagnostic(lint_level(item["level"]), f'SC{item["code"]}',
+                                             item["file"], item["line"], item["message"])
+                                  for item in report_items(data["comments"]))
+              elif job == "lint_kubernetes":
+                  invalid = [
+                      item for item in optional_items(data["resources"])
+                      if item["status"].lower() in ("invalid", "error", "statusinvalid", "statuserror")
+                  ]
+                  summary = data["summary"]
+                  if len(invalid) != summary["invalid"] + summary["errors"]:
+                      raise ValueError("Kubeconform findings differ from its summary")
+                  findings.extend(diagnostic("major", "kubeconform", item["filename"])
+                                  for item in invalid)
+              elif job == "lint_platformio":
+                  index = report.stem.split(".")[-1]
+                  project = (directory / f"project.{index}.txt").read_text().strip()
+                  for result in report_items(data):
+                      defects = report_items(result["defects"])
+                      if not result["succeeded"] and not defects:
+                          raise ValueError("PlatformIO did not complete its check")
+                      for item in defects:
+                          filename = Path(item["file"])
+                          if not filename.is_absolute():
+                              filename = Path(project) / filename
+                          findings.append(diagnostic(lint_level(item["severity"]), item.get("id"),
+                                                     str(filename), item.get("line"), item.get("message")))
+          return findings
+
+
+      def read_job_id(path):
+          job_id = int(path.read_text())
+          if not 0 < job_id <= 9223372036854775807:
+              raise ValueError("Invalid job ID")
+          return job_id
+
+
+      def lint_metrics():
+          tools = {
+              "lint_python": "ruff",
+              "lint_dockerfile": "hadolint",
+              "lint_shell": "shellcheck",
+              "lint_yaml": "yamllint",
+              "lint_kubernetes": "kubeconform",
+              "lint_opentofu": "opentofu",
+              "lint_platformio": "platformio",
+              "lint_secrets": "gitleaks",
+              "lint_claude_plugin": "claude-plugin",
+          }
+          for job, tool in tools.items():
+              directory = Path(".ci-reports", "metrics", job)
+              if not directory.is_dir():
+                  continue
+              try:
+                  job_id = read_job_id(directory / "job-id")
+              except (OSError, ValueError):
+                  logger.warning("Skipping %s metrics because its report job ID is unavailable.", tool)
+                  continue
+
+              status, counts, findings = "success", None, None
+              try:
+                  if (directory / "error").exists():
+                      raise ValueError("Tool failed")
+                  if job == "lint_secrets":
+                      count = int((directory / "count.txt").read_text())
+                      if not 0 <= count <= 2147483647:
+                          raise ValueError("Invalid secret count")
+                      counts = {"unknown": count}
+                  elif job == "lint_claude_plugin":
+                      if (directory / "outcome.txt").read_text().strip() != "success":
+                          raise ValueError("Plugin validation failed")
+                      counts = {"unknown": 0}
+                  else:
+                      findings = normalized_findings(job, directory)
+                      project_root = Path((directory / "project-root").read_text().strip())
+                      for finding in findings:
+                          if finding["file_path"]:
+                              path = Path(finding["file_path"])
+                              if path.is_absolute():
+                                  finding["file_path"] = (str(path.relative_to(project_root))
+                                                          if path.is_relative_to(project_root) else None)
+                      counts = dict.fromkeys((*lint_severities, "unknown"), 0)
+                      counts.update(Counter(item["severity"] for item in findings))
+              except (AttributeError, KeyError, OSError, TypeError, ValueError):
+                  logger.warning("Could not complete the %s report. Recording a failed result.", tool)
+                  status, counts, findings = "failed", None, None
+              yield {
+                  "job_id": job_id,
+                  "tool": tool,
+                  "platform": "source",
+                  "status": status,
+                  "severity_counts": counts,
+                  "findings": findings,
+              }
+
+
       lint_severities = ("info", "minor", "major", "critical", "blocker")
       trivy_severities = ("unknown", "low", "medium", "high", "critical")
       logger = logging.getLogger("scan_metrics")
-      reports = []
+      reports = list(lint_metrics())
       for tool, filename in (
           ("golangci-lint", "go-code-quality.json"),
           ("eslint", "eslint-code-quality.json"),
           ("trivy", "container/trivy.json"),
       ):
           path = Path(".ci-reports", filename)
-          if not path.is_file():
+          marker = path.with_suffix(".job-id")
+          if not (path.is_file() or marker.is_file()):
               continue
           try:
-              job_id = int(path.with_suffix(".job-id").read_text())
-              if job_id <= 0:
-                  raise ValueError
+              job_id = read_job_id(marker)
           except (OSError, ValueError):
               logger.warning(
                   "Skipping %s metrics because its report job ID is unavailable.", tool
@@ -108,20 +311,23 @@
           platform = "unknown" if tool == "trivy" else "source"
           status = "success"
           try:
-              data = json.loads(path.read_text(encoding="utf-8"))
               if tool == "trivy":
-                  image = path.with_name("image.txt").read_text()
-                  match = re.search(r"\(([\w.-]+/[\w.-]+)\)\s*$", image)
-                  if match is None or data["SchemaVersion"] != 2:
+                  metadata = path.with_name("image.txt")
+                  if metadata.is_file():
+                      match = re.search(r"\(([\w.-]+/[\w.-]+)\)\s*$", metadata.read_text())
+                      if match:
+                          platform = match[1]
+                  data = read_json(path)
+                  if platform == "unknown" or data["SchemaVersion"] != 2:
                       raise ValueError
-                  platform = match[1]
                   counts = dict.fromkeys(trivy_severities, 0)
                   findings = [
                       vulnerability_finding(finding, result.get("Target"))
-                      for result in trivy_entries(data.get("Results"))
-                      for finding in trivy_entries(result.get("Vulnerabilities"))
+                      for result in optional_items(data.get("Results"))
+                      for finding in optional_items(result.get("Vulnerabilities"))
                   ]
               else:
+                  data = read_json(path)
                   if not isinstance(data, list):
                       raise ValueError
                   counts = dict.fromkeys(lint_severities, 0)
@@ -132,7 +338,7 @@
               logger.warning(
                   "Could not parse the %s report. Recording a failed result.", tool
               )
-              status, counts, findings = "failed", None, []
+              status, counts, findings = "failed", None, None
 
           reports.append(
               {
@@ -178,13 +384,33 @@
       ) IS NOT NULL AS supports_findings
       \gset
       \if :supports_findings
-        \set record_scan ci_metrics.record_scan_with_findings
-        \set findings_argument ', report.findings'
       \else
         \echo Install the CI metrics findings migration to publish details. Publishing severity totals.
-        \set record_scan ci_metrics.record_scan
-        \set findings_argument ''
       \endif
+      WITH context AS (
+          SELECT :'project_id'::bigint AS project_id, :'project_path'::text AS project_path,
+                 :'mr_iid'::bigint AS mr_iid, :'pipeline_id'::bigint AS pipeline_id,
+                 :'pipeline_created_at'::timestamptz AS created_at, :'commit_sha'::text AS commit_sha
+      ), uploaded AS (
+          SELECT CASE
+              WHEN report.findings IS NULL OR NOT :'supports_findings'::boolean THEN ci_metrics.record_scan(
+                  context.project_id, context.project_path, context.mr_iid, context.pipeline_id,
+                  context.created_at, report.job_id, context.commit_sha, report.tool, report.platform,
+                  statement_timestamp(), report.status, report.severity_counts
+              )
+      \if :supports_findings
+              ELSE ci_metrics.record_scan_with_findings(
+                  context.project_id, context.project_path, context.mr_iid, context.pipeline_id,
+                  context.created_at, report.job_id, context.commit_sha, report.tool, report.platform,
+                  statement_timestamp(), report.status, report.severity_counts, report.findings
+              )
+      \endif
+              END AS retained, jsonb_array_length(report.findings) AS finding_count
+          FROM context
+          CROSS JOIN jsonb_to_recordset(:'reports'::jsonb) AS report(
+              job_id bigint, tool text, platform text, status text, severity_counts jsonb, findings jsonb
+          )
+      )
       SELECT format(
           'Stored %s of %s report results within the pipeline retention window.%s',
           count(*) FILTER (WHERE retained), count(*),
@@ -192,17 +418,7 @@
               format(' Processed %s findings.', coalesce(sum(finding_count), 0))
           ELSE '' END
       )
-      FROM (
-          SELECT :record_scan(
-              :'project_id'::bigint, :'project_path', :'mr_iid'::bigint,
-              :'pipeline_id'::bigint, :'pipeline_created_at'::timestamptz, report.job_id,
-              :'commit_sha', report.tool, report.platform, statement_timestamp(),
-              report.status, report.severity_counts :findings_argument
-          ) AS retained, jsonb_array_length(report.findings) AS finding_count
-          FROM jsonb_to_recordset(:'reports'::jsonb) AS report(
-              job_id bigint, tool text, platform text, status text, severity_counts jsonb, findings jsonb
-          )
-      ) AS uploaded;
+      FROM uploaded;
       SQL
       then
         if grep -Eq 'permission denied|function .* does not exist' "$upload_dir/errors"; then

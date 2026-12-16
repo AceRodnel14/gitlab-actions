@@ -1,0 +1,17 @@
+include:
+  - local: jobs/mr_lint_metrics.yml
+
+lint_yaml:
+  extends: [.lint_yaml, .mr_lint_metrics_setup, .mr_metrics_yaml]
+
+lint_kubernetes:
+  extends: [.lint_kubernetes, .mr_lint_metrics_setup, .mr_metrics_kubernetes]
+
+lint_shell:
+  extends: [.lint_shell, .mr_lint_metrics_setup, .mr_metrics_shell]
+
+lint_opentofu:
+  extends: [.lint_opentofu, .mr_lint_metrics_setup, .mr_metrics_opentofu]
+
+lint_secrets:
+  extends: [.lint_secrets_infra, .mr_lint_metrics_setup, .mr_metrics_secrets]

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.7.0 - 2026-12-15
+
+- The CI dashboard can show results from more code and infrastructure checks.
+- Failed container scans now appear in report history.
+
 ## 0.6.0 - 2026-12-15
 
 - Containerized app pipelines (`templates/app.yml`) now automatically include merge request lint/Code Quality reports, container vulnerability scans, and scan metrics publishing for dashboards.

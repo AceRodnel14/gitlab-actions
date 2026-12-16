@@ -1,11 +1,12 @@
 include:
   - local: jobs/mr_lint_report.yml
+  - local: jobs/mr_lint_metrics.yml
 
 lint_python:
-  extends: [.lint_python, .mr_lint_report]
+  extends: [.lint_python, .mr_lint_report, .mr_metrics_python]
   artifacts:
     expose_as: Python lint
-    paths: [.ci-reports/lint_python.txt]
+    paths: [.ci-reports/lint_python.txt, .ci-reports/metrics/]
 
 lint_go:
   extends: [.lint_go, .mr_lint_report]
@@ -20,25 +21,28 @@ lint_node:
     paths: [.ci-reports/lint_node.txt]
 
 lint_dockerfile:
-  extends: [.lint_dockerfile, .mr_lint_report]
+  extends: [.lint_dockerfile, .mr_lint_report, .mr_metrics_dockerfile]
   artifacts:
     expose_as: Dockerfile lint
-    paths: [.ci-reports/lint_dockerfile.txt]
+    paths: [.ci-reports/lint_dockerfile.txt, .ci-reports/metrics/]
 
 lint_shell:
-  extends: [.lint_shell, .mr_lint_report]
+  extends: [.lint_shell, .mr_lint_report, .mr_metrics_shell]
   artifacts:
     expose_as: Shell lint
-    paths: [.ci-reports/lint_shell.txt]
+    paths: [.ci-reports/lint_shell.txt, .ci-reports/metrics/]
 
 lint_yaml:
-  extends: [.lint_yaml, .mr_lint_report]
+  extends: [.lint_yaml, .mr_lint_report, .mr_metrics_yaml]
   artifacts:
     expose_as: YAML lint
-    paths: [.ci-reports/lint_yaml.txt]
+    paths: [.ci-reports/lint_yaml.txt, .ci-reports/metrics/]
 
 lint_opentofu:
-  extends: [.lint_opentofu, .mr_lint_report]
+  extends: [.lint_opentofu, .mr_lint_report, .mr_metrics_opentofu]
   artifacts:
     expose_as: OpenTofu lint
-    paths: [.ci-reports/lint_opentofu.txt]
+    paths: [.ci-reports/lint_opentofu.txt, .ci-reports/metrics/]
+
+lint_secrets:
+  extends: [.lint_secrets, .mr_lint_metrics_setup, .mr_metrics_secrets]

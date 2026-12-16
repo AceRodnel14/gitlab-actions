@@ -1,0 +1,186 @@
+# Only the MR overlays use these scripts. The ordinary lint jobs retain their
+# existing commands and rules, including the local CI lint runner.
+.mr_lint_metrics_setup:
+  artifacts:
+    when: always
+    expire_in: 14 days
+    paths: [.ci-reports/metrics/]
+  script:
+    - |
+      export METRICS_DIR="$CI_PROJECT_DIR/.ci-reports/metrics/$CI_JOB_NAME"
+      mkdir -p "$METRICS_DIR"
+      printf '%s\n' "$CI_JOB_ID" > "$METRICS_DIR/job-id"
+      printf '%s\n' "$CI_PROJECT_DIR" > "$METRICS_DIR/project-root"
+
+      capture_report() {
+        file="$METRICS_DIR/$1"
+        findings_exit=$2
+        shift 2
+        status=0
+        "$@" > "$file" || status=$?
+        if [ "$status" -ne 0 ] && { [ "$status" -ne "$findings_exit" ] || [ ! -s "$file" ]; }; then
+          touch "$METRICS_DIR/error"
+        fi
+        return "$status"
+      }
+
+      capture_batches() {
+        xargs -0 -r sh -c '
+          report="$METRICS_DIR/report.$$.json"
+          status=0
+          "$@" > "$report" || status=$?
+          if [ "$status" -gt 1 ]; then touch "$METRICS_DIR/error"; fi
+          cat "$report"
+          exit "$status"
+        ' capture "$@"
+      }
+
+.mr_metrics_python:
+  script:
+    - !reference [.mr_lint_metrics_setup, script]
+    - |
+      status=0
+      capture_report check.json 1 uvx ruff check --output-format json . || status=$?
+      cat "$METRICS_DIR/check.json"
+      [ "$status" -eq 0 ] || exit "$status"
+      if [ "${RUFF_FORMAT:-}" != "false" ]; then
+        status=0
+        capture_report format.json 1 uvx ruff format --check --output-format json . || status=$?
+        cat "$METRICS_DIR/format.json"
+        exit "$status"
+      fi
+
+.mr_metrics_dockerfile:
+  script:
+    - !reference [.mr_lint_metrics_setup, script]
+    - >-
+      find . \( -name Dockerfile -o -name 'Dockerfile.*' -o -name '*.Dockerfile' \)
+      -not -path './.git/*' -print0 |
+      capture_batches hadolint --format json --failure-threshold "${HADOLINT_THRESHOLD:-error}"
+
+.mr_metrics_shell:
+  script:
+    - !reference [.mr_lint_metrics_setup, script]
+    - apk add --no-cache shellcheck
+    - >-
+      find . -name '*.sh' -not -path './.git/*' -not -path '*/node_modules/*' -print0 |
+      capture_batches shellcheck -S warning --format=json1
+
+.mr_metrics_yaml:
+  script:
+    - !reference [.mr_lint_metrics_setup, script]
+    - apk add --no-cache yamllint
+    - |
+      set -- yamllint -f parsable
+      if ! ls .yamllint .yamllint.yml .yamllint.yaml > /dev/null 2>&1; then
+        set -- "$@" -d '{extends: relaxed, ignore: [node_modules/, .git/], rules: {new-lines: disable, new-line-at-end-of-file: disable, line-length: disable, trailing-spaces: {level: warning}}}'
+      fi
+      status=0
+      capture_report report.txt 1 "$@" . || status=$?
+      cat "$METRICS_DIR/report.txt"
+      exit "$status"
+
+.mr_metrics_kubernetes:
+  script:
+    - !reference [.mr_lint_metrics_setup, script]
+    - ARCH=$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/')
+    - wget -qO- "https://github.com/yannh/kubeconform/releases/download/${KUBECONFORM_VERSION}/kubeconform-linux-${ARCH}.tar.gz" | tar xz -C /usr/local/bin kubeconform
+    - |
+      status=0
+      find . \( -name '*.yml' -o -name '*.yaml' \) -not -path './.*' -not -path '*/node_modules/*' \
+        -exec sh -c 'for file do printf "%s\0" "${file#./}"; done' paths {} + |
+        capture_batches kubeconform -summary -output json -ignore-missing-schemas \
+          -schema-location default \
+          -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' \
+          -ignore-filename-pattern "${KUBECONFORM_IGNORE:-(^|/)values\.ya?ml$|^template/}" || status=$?
+      if [ "$status" -eq 0 ]; then touch "$METRICS_DIR/complete"; fi
+      exit "$status"
+
+.mr_metrics_opentofu:
+  script:
+    - !reference [.mr_lint_metrics_setup, script]
+    - apk add --no-cache opentofu
+    - |
+      status=0
+      capture_report format.txt 3 tofu fmt -check -recursive || status=$?
+      if [ "$status" -eq 3 ]; then
+        tofu fmt -check -recursive -diff || true
+      else
+        cat "$METRICS_DIR/format.txt"
+      fi
+      [ "$status" -eq 0 ] || exit "$status"
+      index=0
+      find . -name '*.tf' -not -path '*/.terraform/*' -exec dirname {} \; | sort -u |
+      while IFS= read -r dir; do
+        index=$((index + 1))
+        echo "===== $dir ====="
+        printf '%s\n' "$dir" > "$METRICS_DIR/module.$index.txt"
+        if ! tofu -chdir="$dir" init -backend=false -input=false > /dev/null; then
+          touch "$METRICS_DIR/error"
+          exit 1
+        fi
+        status=0
+        capture_report "validate.$index.json" 1 tofu -chdir="$dir" validate -json || status=$?
+        cat "$METRICS_DIR/validate.$index.json"
+        [ "$status" -eq 0 ] || exit "$status"
+      done
+
+.mr_metrics_platformio:
+  script:
+    - !reference [.mr_lint_metrics_setup, script]
+    - |
+      index=0
+      find . -name platformio.ini -not -path '*/.pio/*' | sort |
+      while IFS= read -r ini; do
+        dir=$(dirname "$ini")
+        index=$((index + 1))
+        printf '%s\n' "$dir" > "$METRICS_DIR/project.$index.txt"
+        echo "===== $dir ====="
+        status=0
+        capture_report "report.$index.json" 1 pio check --json-output -d "$dir" -e native --skip-packages --severity=high --severity=medium --fail-on-defect=high --fail-on-defect=medium || status=$?
+        cat "$METRICS_DIR/report.$index.json"
+        [ "$status" -eq 0 ] || exit "$status"
+      done
+
+.mr_metrics_secrets:
+  script:
+    - !reference [.mr_lint_metrics_setup, script]
+    - |
+      report_template=$(mktemp)
+      trap 'rm -f "$report_template"' EXIT
+      printf '%s\n' '{{ len . }}' > "$report_template"
+      set -- gitleaks dir --redact --no-banner --report-format template \
+        --report-template "$report_template" --report-path "$METRICS_DIR/count.txt"
+      if [ ! -f .gitleaks.toml ]; then
+        config=$(mktemp)
+        trap 'rm -f "$report_template" "$config"' EXIT
+        cat > "$config" <<'CONFIG'
+      [extend]
+      useDefault = true
+
+      [allowlist]
+      description = "GitLab-only mapping used by sync_to_github_remove_sensitive"
+      paths = ['''(^|/)\.substitute$''']
+      CONFIG
+        set -- "$@" --config "$config"
+      fi
+      status=0
+      "$@" . || status=$?
+      if [ "$status" -gt 1 ]; then
+        touch "$METRICS_DIR/error"
+      elif [ "$status" -eq 0 ] && [ ! -s "$METRICS_DIR/count.txt" ]; then
+        printf '0\n' > "$METRICS_DIR/count.txt"
+      fi
+      exit "$status"
+
+.mr_metrics_claude_plugin:
+  script:
+    - !reference [.mr_lint_metrics_setup, script]
+    - |
+      if npx -y @anthropic-ai/claude-code plugin validate .; then
+        printf 'success\n' > "$METRICS_DIR/outcome.txt"
+      else
+        status=$?
+        printf 'failed\n' > "$METRICS_DIR/outcome.txt"
+        exit "$status"
+      fi
